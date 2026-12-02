@@ -1,1 +1,13 @@
+# Audit output contains reconnaissance-grade host data: never commit it.
 vps-audit-report*.txt
+audit*.json
+baseline*.json
+*.jsonl
+*.sarif
+dist/
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/

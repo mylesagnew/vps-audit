@@ -207,6 +207,7 @@ PY
 }
 
 @test "run_remediation dry-run plans only FAILed allowlisted checks" {
+    remediation_blocker() { :; } # host-independent: pretend every fix is possible
     SSH_PORT=22 REMEDIATE_ONLY=""
     R_ID=(ssh-root-login ssh-port firewall disk-usage) R_STATUS=(FAIL WARN FAIL FAIL)
     run run_remediation false
@@ -218,11 +219,28 @@ PY
 }
 
 @test "run_remediation --remediate-only limits scope" {
+    remediation_blocker() { :; }
     SSH_PORT=22 REMEDIATE_ONLY=" firewall "
     R_ID=(ssh-root-login firewall) R_STATUS=(FAIL FAIL)
     run run_remediation false
     [[ "$output" == *"would fix firewall"* ]]
     [[ "$output" != *"ssh-root-login"* ]]
+}
+
+@test "run_remediation skips a fix the host cannot safely take" {
+    remediation_blocker() { [ "$1" = firewall ] && echo "ufw is not the firewall on this host"; }
+    SSH_PORT=22 REMEDIATE_ONLY=""
+    R_ID=(ssh-root-login firewall) R_STATUS=(FAIL FAIL)
+    run run_remediation false
+    [[ "$output" == *"would fix ssh-root-login"* ]]
+    [[ "$output" == *"skipping firewall: ufw is not the firewall"* ]]
+    [[ "$output" != *"would fix firewall"* ]]
+}
+
+@test "remediation_blocker refuses ufw when the SSH port is unverified" {
+    command -v ufw >/dev/null 2>&1 || skip "ufw not installed"
+    SSHD_EFFECTIVE=""
+    [[ "$(remediation_blocker firewall)" == *"lock-out"* ]]
 }
 
 @test "run_remediation apply as non-root refuses" {
