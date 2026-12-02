@@ -6,7 +6,7 @@
 setup() {
     SCRIPT="${BATS_TEST_DIRNAME}/../../scripts/vps-audit.sh"
     TMP="$(mktemp -d)"
-    cd "$TMP"
+    cd "$TMP" || return 1
 }
 
 teardown() {

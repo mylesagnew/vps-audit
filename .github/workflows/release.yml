@@ -21,8 +21,26 @@ jobs:
       id-token: write # keyless signing (Sigstore) for provenance
       attestations: write # record the build provenance attestation
     steps:
-      # actions/checkout v4.2.2
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Refuse to publish an artifact whose --version/JSON tool.version would
+      # disagree with its tag, or a release with no changelog entry.
+      - name: Pre-flight checks (syntax, version, changelog)
+        run: |
+          set -euo pipefail
+          bash -n scripts/vps-audit.sh
+          tag="${GITHUB_REF_NAME#v}"
+          script_ver=$(sed -n 's/^VPS_AUDIT_VERSION="\(.*\)"$/\1/p' scripts/vps-audit.sh)
+          if [ "$tag" != "$script_ver" ]; then
+            echo "::error::tag v${tag} does not match VPS_AUDIT_VERSION=${script_ver}"
+            exit 1
+          fi
+          grep -q "^## \[${tag}\]" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no '## [${tag}]' section"
+            exit 1
+          }
 
       - name: Stage release artifacts
         run: |
@@ -42,9 +60,8 @@ jobs:
       # itself signed. Verify with:
       #   gh attestation verify vps-audit.sh   --repo mylesagnew/vps-audit
       #   gh attestation verify SHA256SUMS      --repo mylesagnew/vps-audit
-      # actions/attest-build-provenance v4.1.1
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/vps-audit.sh

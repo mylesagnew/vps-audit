@@ -54,3 +54,26 @@ sudo install -m 0644 config/roles/web.conf /etc/vps-audit.conf   # or database.c
 Then pass `--policy /etc/vps-audit.conf` in the service/cron command. See
 [`config/vps-audit.example.conf`](../config/vps-audit.example.conf) for every
 tunable key and its default.
+
+## Webhook notifications
+
+Put the webhook URL in a root-only environment file instead of the unit or
+crontab, so the token is not world-readable or visible in `ps`:
+
+```bash
+sudo install -m 0600 /dev/null /etc/vps-audit.env
+echo 'VPS_AUDIT_WEBHOOK_URL=https://hooks.example.com/...' | sudo tee /etc/vps-audit.env >/dev/null
+```
+
+Then uncomment `EnvironmentFile=/etc/vps-audit.env` in the service and add
+`--webhook-on fail` to `ExecStart` if you only want alerts when something fails.
+Only `https://` URLs are accepted.
+
+## Machine-readable runs
+
+When you only want JSON (for a SIEM or dashboard), add `--no-report` so the run
+does not also write a text report into the working directory:
+
+```bash
+sudo vps-audit.sh --json --no-report > /var/log/vps-audit/audit-$(date +%F).json
+```

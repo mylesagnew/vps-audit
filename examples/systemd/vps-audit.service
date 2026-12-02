@@ -16,6 +16,10 @@ WorkingDirectory=/var/log/vps-audit
 ExecStart=/usr/local/bin/vps-audit.sh --strict
 # Optionally load a role policy:
 #   ExecStart=/usr/local/bin/vps-audit.sh --strict --policy /etc/vps-audit.conf
+# Optional webhook: keep the URL (it usually contains a token) in a root-only
+# file rather than on the command line. /etc/vps-audit.env (mode 0600) holds:
+#   VPS_AUDIT_WEBHOOK_URL=https://hooks.example.com/...
+#EnvironmentFile=/etc/vps-audit.env
 User=root
 # Light hardening for the audit process itself.
 NoNewPrivileges=true

@@ -5,6 +5,82 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.0] - 2026-12-02
+
+Correctness and hardening release. No JSON schema changes; a few invocations
+that used to be silently accepted are now rejected with exit `2` (see
+**Changed**).
+
+### Fixed
+- **SSH remediation could report success without changing anything.** On
+  Debian/Ubuntu the `Include sshd_config.d/*.conf` line sits above the main
+  settings, so a drop-in such as cloud-init's `50-cloud-init.conf`
+  (`PasswordAuthentication yes`) overrode the edit. Fixes now go into
+  `sshd_config.d/00-vps-audit.conf` (falling back to line 1 of `sshd_config`),
+  are confirmed against `sshd -T`, and are rolled back if the effective value did
+  not change. Appending to the end of `sshd_config` (which could land inside a
+  `Match` block) is gone.
+- **systemd-resolved counted as an internet-facing port.** `127.0.0.53%lo` and
+  `127.0.0.54` are now loopback: the whole `127.0.0.0/8`, IPv4-mapped loopback
+  and `%zone` suffixes are handled.
+- **Removed packages looked installed.** `dpkg -l | grep` matched
+  removed-but-not-purged (`rc`) packages, so an uninstalled Fail2ban or
+  unattended-upgrades could PASS. Now uses `dpkg-query` status (or `rpm -q`,
+  which also makes Fail2ban/CrowdSec detection work on RPM distributions).
+- **False assurance on degraded hosts.** `failed-logins` reported PASS ("0
+  attempts") with no readable log source; it is now `NA`. Threshold checks whose
+  value cannot be measured report `NA` instead of a bogus FAIL. `running-services`
+  is `NA` when systemd is not PID 1 (containers) instead of "0 services: PASS".
+  `sudo-logging` is `NA` when sudo is not installed.
+- **`port-security` vanished when nothing was listening**; it now PASSes with 0
+  ports.
+- Missing tools (`free`, `uptime`, `hostname`) no longer print
+  `command not found` noise to stderr.
+
+### Security
+- **Terminal escape / JSON injection.** Host-derived strings (file paths,
+  hostnames, tool output) are stripped of control characters before reaching the
+  console, report, JSON, HTML or Markdown; console output no longer uses
+  `echo -e`. A SUID file named with ANSI sequences can no longer rewrite the
+  operator's terminal or break JSON consumers.
+- **Typos can no longer disable a CI gate.** Unknown ids in `--ignore`,
+  `--fail-on` and `--remediate-only` are rejected (exit `2`).
+- **Trusted inputs.** `--policy` and `--baseline` files must be regular files, not
+  world-writable, and root-owned when the audit runs as root. Policy errors cite
+  the line number instead of echoing file content. Policy integers are bounded.
+- **Webhook.** `https://` only (`--proto =https`); the URL is handed to curl via a
+  config descriptor so a token is not visible in `ps`; new
+  `VPS_AUDIT_WEBHOOK_URL` keeps it out of shell history and unit files.
+- **ufw remediation** only runs when ufw is the installed firewall and the SSH
+  port was verified with `sshd -T`, and aborts if the SSH allow rule fails.
+- SSH verdicts without `sshd -T` (non-root) are tagged `[unverified ...]` and a
+  PASS is downgraded to WARN. Non-root text runs print a warning.
+- `LC_ALL=C` so translated tool output cannot silently break parsing.
+
+### Added
+- `--no-report` (stdout only), `--list-checks`, `-V/--version`, `NO_COLOR` support.
+- `unattended-upgrades` now checks it is **enabled**
+  (`APT::Periodic::Unattended-Upgrade "1"`), not just installed (WARN if not).
+- `docs/threat-model.md`, `CONTRIBUTING.md`, `Makefile` (`make check`), `.editorconfig`.
+- 35 new Bats tests (`tests/bats/hardening.bats`, remediation blockers); the Bats
+  files are now ShellCheck-linted.
+- CI: JSON/drift output validated against `docs/vps-audit.schema.json`, JSONL
+  and SARIF parsed; a deliberately bare Rocky image and an unprivileged run in
+  the container matrix; `concurrency`, `timeout-minutes`,
+  `persist-credentials: false`; action pins carry version comments Dependabot
+  keeps current.
+- Release pre-flight: refuses to publish if the tag, `VPS_AUDIT_VERSION` and
+  `CHANGELOG.md` disagree.
+
+### Changed
+- Invocations now rejected with exit `2` (previously accepted silently):
+  unknown check ids, `--fail-on-drift` without `--baseline`, non-https webhook
+  URLs, policy lines that are not `KEY=INTEGER`, policies with `*_WARN > *_FAIL`,
+  and `--remediate-apply` as non-root (previously exit `1` after a full audit).
+- Bad `--baseline` paths are rejected before the audit runs, not after.
+- README rewritten around the operator workflow; SECURITY.md supported versions
+  updated to 4.x.
+
 ## [4.0.0] - 2026-07-13
 
 Stability milestone. This release **consolidates** the 2.x/3.x work into a

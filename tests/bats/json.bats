@@ -6,7 +6,7 @@
 setup() {
     SCRIPT="${BATS_TEST_DIRNAME}/../../scripts/vps-audit.sh"
     TMP="$(mktemp -d)"
-    cd "$TMP"
+    cd "$TMP" || return 1
 }
 
 teardown() {
@@ -114,7 +114,7 @@ PY
 }
 
 @test "--webhook to an unreachable URL fails gracefully (no crash)" {
-    run bash "$SCRIPT" --json --no-public-ip --webhook http://127.0.0.1:9/nope
+    run bash "$SCRIPT" --json --no-public-ip --webhook https://127.0.0.1:9/nope
     [ "$status" -le 1 ]
     [[ "$output" == "{"* ]]
 }

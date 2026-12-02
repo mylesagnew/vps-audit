@@ -9,10 +9,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   distro-matrix:
     name: Audit on ${{ matrix.image }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -23,47 +28,67 @@ jobs:
             setup: apt-get update && apt-get install -y --no-install-recommends iproute2 procps hostname
           - image: rockylinux:9
             setup: dnf install -y iproute procps-ng hostname
+          # Deliberately bare: no iproute2/procps/hostname. The audit must
+          # degrade to NA/WARN, never crash or report a false PASS.
+          - image: rockylinux:9
+            setup: "true"
+            degraded: true
     steps:
-      # actions/checkout v4.2.2
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Run the full audit in a real ${{ matrix.image }} container
+      - name: Run the full audit in a real ${{ matrix.image }} container${{ matrix.degraded && ' (degraded)' || '' }}
         env:
           IMAGE: ${{ matrix.image }}
           SETUP: ${{ matrix.setup }}
         run: |
           set -euo pipefail
-          docker run --rm -e SETUP -v "$PWD:/work" -w /work "$IMAGE" bash -c '
+          docker run --rm -e SETUP -v "$PWD:/work:ro" -w /tmp "$IMAGE" bash -c '
             set -u
+            S=/work/scripts/vps-audit.sh
             eval "${SETUP:-true}" >/dev/null 2>&1 || echo "warning: dependency install failed; testing degraded host"
             fail() { echo "FAIL: $1" >&2; exit 1; }
 
-            # Default text run must not crash (exit 0/1 only).
-            rc=0; bash scripts/vps-audit.sh --no-public-ip >/dev/null 2>&1 || rc=$?
+            # Default text run must not crash (exit 0/1 only) and writes a 0600 report.
+            rc=0; bash "$S" --no-public-ip >/dev/null 2>&1 || rc=$?
             [ "$rc" -le 1 ] || fail "text run crashed (rc=$rc)"
+            r=$(ls vps-audit-report-*.txt 2>/dev/null | head -1)
+            [ -n "$r" ] || fail "no report file written"
+            [ "$(stat -c %a "$r")" = 600 ] || fail "report not mode 0600"
 
-            # JSON must be well-formed and contain results.
-            rc=0; bash scripts/vps-audit.sh --json --no-public-ip >/tmp/o.json 2>/dev/null || rc=$?
+            # JSON must be well-formed and contain results. Missing tools must not
+            # leak "command not found" noise onto stderr.
+            rc=0; bash "$S" --json --no-report >/tmp/o.json 2>/tmp/e.log || rc=$?
             [ "$rc" -le 1 ] || fail "json run crashed (rc=$rc)"
             head -c1 /tmp/o.json | grep -q "{" || { cat /tmp/o.json; fail "not JSON"; }
             grep -q "\"results\"" /tmp/o.json || fail "no results key"
             grep -q "\"tool\"" /tmp/o.json || fail "no tool key"
+            if grep -q "command not found" /tmp/e.log; then cat /tmp/e.log; fail "stderr noise from missing tools"; fi
+            if command -v python3 >/dev/null 2>&1; then
+              python3 -c "import json; json.load(open(\"/tmp/o.json\"))" || fail "invalid JSON"
+            fi
 
             # Other formats must not crash.
             for m in --jsonl --sarif --markdown --html; do
-              rc=0; bash scripts/vps-audit.sh $m --no-public-ip >/dev/null 2>&1 || rc=$?
+              rc=0; bash "$S" $m --no-report >/dev/null 2>&1 || rc=$?
               [ "$rc" -le 1 ] || fail "$m crashed (rc=$rc)"
             done
 
             # Baseline drift against the JSON we just produced (self-compare = no drift).
-            rc=0; bash scripts/vps-audit.sh --json --no-public-ip --baseline /tmp/o.json >/tmp/d.json 2>/dev/null || rc=$?
+            rc=0; bash "$S" --json --no-report --baseline /tmp/o.json >/tmp/d.json 2>/dev/null || rc=$?
             [ "$rc" -le 1 ] || fail "baseline run crashed (rc=$rc)"
             grep -q "\"drift\"" /tmp/d.json || fail "no drift key with --baseline"
 
             # Remediation DRY-RUN must never modify the system (no --remediate-apply).
-            rc=0; bash scripts/vps-audit.sh --json --no-public-ip --remediate >/dev/null 2>/tmp/rem.log || rc=$?
+            rc=0; bash "$S" --json --no-report --remediate >/dev/null 2>/tmp/rem.log || rc=$?
             [ "$rc" -le 1 ] || fail "remediate dry-run crashed (rc=$rc)"
             grep -q "DRY-RUN" /tmp/rem.log || fail "remediate did not announce DRY-RUN"
+
+            # Unprivileged run: must not crash, and must say the audit is partial.
+            rc=0; su nobody -s /bin/bash -c "cd /tmp && bash $S --no-report" >/tmp/nr.log 2>&1 || rc=$?
+            [ "$rc" -le 1 ] || { cat /tmp/nr.log; fail "non-root run crashed (rc=$rc)"; }
+            grep -q "not running as root" /tmp/nr.log || fail "non-root run did not warn"
 
             echo "OK: '"$IMAGE"'"
           '

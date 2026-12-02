@@ -1,466 +1,276 @@
-# VPS Security Audit
+# vps-audit
 
 [![Lint](https://github.com/mylesagnew/vps-audit/actions/workflows/lint.yml/badge.svg)](https://github.com/mylesagnew/vps-audit/actions/workflows/lint.yml)
 [![Container tests](https://github.com/mylesagnew/vps-audit/actions/workflows/container-tests.yml/badge.svg)](https://github.com/mylesagnew/vps-audit/actions/workflows/container-tests.yml)
 [![Release](https://img.shields.io/github/v/release/mylesagnew/vps-audit?sort=semver)](https://github.com/mylesagnew/vps-audit/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A single, dependency-light Bash script that audits the security posture and
-health of a Linux VPS and produces an actionable, machine-readable report. Runs
-as root, makes **no network calls by default**, and is safe to gate a CI/CD
+**A single Bash script that tells you, in under a minute, whether a Linux server
+has the basics right** — SSH, firewall, patching, brute-force protection, exposed
+ports, SUID binaries — and gives you a result you can file as evidence or gate a
 pipeline on.
 
-![Sample Output](./docs/screenshot.png)
+- **Read-only and offline by default.** No network calls, no changes to the host,
+  no dependencies beyond coreutils and the tools already on a server.
+- **Verdicts you can trust.** Checks read *effective* state (`sshd -T`, firewall
+  policy, package database), and anything the script cannot verify is reported
+  as `WARN`/`N/A`, never a false `PASS`.
+- **Built for operators and MSPs.** Stable check ids, JSON/SARIF/HTML output,
+  per-role policies, drift detection against a baseline, and CI-friendly exit codes.
 
-## Highlights
+![Sample output](./docs/screenshot.png)
 
-| Capability | How | Since |
-|------------|-----|-------|
-| **18 security & health checks** | SSH (`sshd -T`), firewall, updates, IPS, SUID, password policy, ports, sudo logging, disk/mem/cpu, … | 2.0 |
-| **Trustworthy verdicts** | checks verify *effective* state (no false PASS/FAIL); [rationale per check](docs/checks.md) | 2.0 |
-| **CI/CD gating** | `--json` + exit codes; `--strict`, `--fail-on ID`, `--ignore ID` | 2.0–3.3 |
-| **Output formats** | JSON · JSONL · SARIF · Markdown · HTML | 3.3–3.4 |
-| **Compliance evidence** | stable check `id`s, `severity`, `remediation`, `evidence`, indicative CIS mapping | 3.0–3.4 |
-| **Per-role tuning** | `--policy FILE` thresholds ([web/db/bastion examples](config/roles)) | 3.2 |
-| **Drift detection** | `--baseline FILE` + `--fail-on-drift` | 3.5 |
-| **Scheduling** | [systemd timer + cron examples](examples) | 3.2 |
-| **Integrations** | opt-in `--webhook`; gated, dry-run-by-default `--remediate` | 3.6 |
-| **Supply-chain safety** | checksum + **signed build-provenance** ([Sigstore attestation](#recommended-install-a-verified-release)) on every release | 2.1–3.0 |
-| **Hardened & tested** | pinned CI, ShellCheck/shfmt/Bats/actionlint, real Ubuntu/Debian/Rocky container runs | 2.1–3.5 |
+## Contents
+
+- [Quick start](#quick-start)
+- [What it checks](#what-it-checks)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Output and exit codes](#output-and-exit-codes)
+- [Operating it at scale](#operating-it-at-scale)
+- [Optional integrations](#optional-integrations)
+- [Security model](#security-model)
+- [Limitations](#limitations)
+- [Contributing](#contributing) · [Credits](#credits) · [License](#license)
 
 ## Quick start
 
 ```bash
-# Download a verified release, check the checksum, and run (see Installation for details):
-VERSION=v4.0.0
+VERSION=v4.1.0
 curl -fsSLO "https://github.com/mylesagnew/vps-audit/releases/download/${VERSION}/vps-audit.sh"
 curl -fsSLO "https://github.com/mylesagnew/vps-audit/releases/download/${VERSION}/SHA256SUMS"
 sha256sum -c SHA256SUMS --ignore-missing        # must print: vps-audit.sh: OK
 chmod +x vps-audit.sh
-sudo ./vps-audit.sh                              # human-readable report
-sudo ./vps-audit.sh --json --strict > audit.json # CI gate (non-zero on FAIL)
+
+sudo ./vps-audit.sh                              # coloured report + ./vps-audit-report-<ts>.txt
+sudo ./vps-audit.sh --json --strict --no-report > audit.json   # CI gate
 ```
 
-## Features
+## What it checks
 
-### Security Checks
+| Area | Check id(s) | What "good" looks like |
+|------|-------------|------------------------|
+| SSH | `ssh-root-login`, `ssh-password-auth`, `ssh-port` | Root login and password auth disabled in the **effective** config |
+| Firewall | `firewall` | ufw/firewalld active, or nftables/iptables with a default-deny input policy |
+| Patching | `system-updates`, `unattended-upgrades`, `system-restart` | No pending security updates; auto-updates installed **and enabled**; no pending reboot |
+| Brute force | `intrusion-prevention`, `failed-logins` | Fail2ban or CrowdSec running; failed logins under threshold |
+| Exposure | `port-security`, `running-services` | Few internet-facing ports (loopback excluded); a lean service list |
+| Privilege | `suid-files`, `sudo-logging`, `password-policy` | Every SUID binary owned by a package; sudo logs to syslog; `minlen >= 12` |
+| Health | `disk-usage`, `memory-usage`, `cpu-usage` | Below policy thresholds |
 
-- SSH Configuration (read from the effective `sshd -T` config)
-  - Root login status
-  - Password authentication
-  - Non-default port usage
-- Firewall Status (UFW / firewalld / nftables / iptables, policy-aware)
-- Intrusion Prevention (Fail2ban or CrowdSec, host or Docker container)
-- Failed Login Attempts (auth.log/secure with rotation, or journald)
-- System Updates Status (security vs. non-security)
-- Running Services Analysis
-- Open Ports Detection (internet-facing vs. loopback)
-- Sudo Logging Configuration
-- Password Policy Enforcement
-- SUID Files Detection (verified against the package database)
-
-### Output
-
-- Human-readable coloured console output + timestamped report file
-- Machine-readable JSON via `--json`
-- CI/CD-friendly exit codes (see [Usage](#usage))
-
-### Performance Monitoring
-
-- Disk Space Usage
-- Memory Usage
-- CPU Usage
-- Active Internet Connections
+Per-check rationale, statuses and the indicative CIS mapping are in
+[`docs/checks.md`](docs/checks.md). Run `./vps-audit.sh --list-checks` for the
+ids, severities and remediations from the CLI.
 
 ## Requirements
 
-- Ubuntu/Debian-based Linux system
-- Root access or sudo privileges
-- Basic packages (most are pre-installed):
-  - ufw
-  - systemd
-  - netstat
-  - grep
-  - awk
+- Linux with **Bash 4+**. Tested in CI on **Ubuntu 24.04, Debian 12 and Rocky
+  Linux 9** (including a deliberately bare Rocky image).
+- **Root** for a complete audit. Without root the script still runs, but SSH,
+  auth-log, sudoers and SUID checks degrade and are marked unverified.
+- Uses what is normally present: `coreutils`, `grep`, `awk`, `find`, plus
+  `ss` (iproute2) or `netstat`, `free`/`sysctl` (procps), `systemctl`, and
+  `dpkg`/`rpm`. Missing tools produce `N/A`, not errors.
+- Debian/Ubuntu-specific checks (`unattended-upgrades`, apt `system-updates`)
+  report `N/A` on other distributions.
 
 ## Installation
 
-> Because this script runs as **root**, install it from a **tagged release and
-> verify the checksum** before running. Do not pipe an unpinned script from
-> `main` straight into a root shell.
-
-### Recommended: install a verified release
-
-1. Pick the version you want to install:
-
-   ```bash
-   VERSION=v2.1.0
-   ```
-
-2. Download the script and its checksum file from that release:
-
-   ```bash
-   curl -fsSLO "https://github.com/mylesagnew/vps-audit/releases/download/${VERSION}/vps-audit.sh"
-   curl -fsSLO "https://github.com/mylesagnew/vps-audit/releases/download/${VERSION}/SHA256SUMS"
-   ```
-
-3. Verify the download matches the published checksum (this must print `OK`):
-
-   ```bash
-   sha256sum -c SHA256SUMS --ignore-missing
-   ```
-
-4. (Recommended) Verify the signed build-provenance attestation with the
-   [GitHub CLI](https://cli.github.com/). This cryptographically confirms the
-   file was built by this repository's release workflow (keyless Sigstore
-   signing — no key to manage):
-
-   ```bash
-   gh attestation verify vps-audit.sh --repo mylesagnew/vps-audit
-   # the checksum manifest is signed too:
-   gh attestation verify SHA256SUMS --repo mylesagnew/vps-audit
-   ```
-
-5. Make it executable:
-
-   ```bash
-   chmod +x vps-audit.sh
-   ```
-
-### Alternative: clone the repository
-
-For development or the latest unreleased code:
+The script runs as **root**, so install a **tagged release** and verify it.
+Do not pipe an unpinned script from `main` into a root shell.
 
 ```bash
-git clone https://github.com/mylesagnew/vps-audit.git
-cd vps-audit
-chmod +x scripts/vps-audit.sh
+VERSION=v4.1.0
+curl -fsSLO "https://github.com/mylesagnew/vps-audit/releases/download/${VERSION}/vps-audit.sh"
+curl -fsSLO "https://github.com/mylesagnew/vps-audit/releases/download/${VERSION}/SHA256SUMS"
+sha256sum -c SHA256SUMS --ignore-missing
+
+# Recommended: verify the signed build provenance (keyless Sigstore, via GitHub CLI).
+# This proves the file was built by this repository's release workflow.
+gh attestation verify vps-audit.sh --repo mylesagnew/vps-audit
+gh attestation verify SHA256SUMS   --repo mylesagnew/vps-audit
+
+sudo install -m 0755 vps-audit.sh /usr/local/bin/vps-audit.sh
 ```
 
-The script lives at `scripts/vps-audit.sh` in the repository. The examples below
-assume the release layout (`./vps-audit.sh`); adjust the path if you cloned.
+For development, clone the repo; the script lives at `scripts/vps-audit.sh`.
 
 ## Usage
 
-1. Run the script with root privileges:
-
-   ```bash
-   sudo ./vps-audit.sh
-   ```
-
-2. Read the real-time, colour-coded results in your terminal:
-   - 🟢 `[PASS]` — check passed
-   - 🟡 `[WARN]` — potential issue, review it
-   - 🔴 `[FAIL]` — critical issue, fix it
-
-3. Review the saved report. By default it is written to
-   `vps-audit-report-<TIMESTAMP>.txt` in the current directory with `chmod 600`
-   permissions. (`--output` refuses symlinks, existing files, and world-writable
-   parent directories without the sticky bit.)
-
-> **No external calls by default.** The audit makes no network requests unless
-> you pass `--public-ip`, which fetches the host's public address from
-> `api.ipify.org`. This keeps runs safe for air-gapped and compliance-sensitive
-> environments.
-
-### Common invocations
-
 ```bash
-# Standard audit (human-readable report, fully offline):
-sudo ./vps-audit.sh
-
-# Include the public-IP lookup (makes one external call to api.ipify.org):
-sudo ./vps-audit.sh --public-ip
-
-# Machine-readable output for automation:
-sudo ./vps-audit.sh --json > audit.json
-
-# Write the report to a specific path:
-sudo ./vps-audit.sh -o /var/log/vps-audit.txt
+sudo vps-audit.sh                                   # human-readable, writes a 0600 report file
+sudo vps-audit.sh --no-report                       # console only
+sudo vps-audit.sh -o /var/log/vps-audit/today.txt   # report to a specific path
+sudo vps-audit.sh --json > audit.json               # machine-readable
+sudo vps-audit.sh --policy config/roles/web.conf    # role-specific thresholds
+sudo vps-audit.sh --strict --ignore ssh-port        # gate on WARN, but accept port 22
 ```
-
-### Options
 
 | Option | Description |
 |--------|-------------|
-| `--json` | Emit machine-readable JSON to stdout (suppresses the coloured UI). Validates against [`docs/vps-audit.schema.json`](docs/vps-audit.schema.json). |
-| `--jsonl` | Emit one self-contained JSON object per result line (SIEM/log pipelines). |
-| `--sarif` | Emit SARIF 2.1.0 for the GitHub code-scanning / Security tab. |
-| `--markdown`, `--md` | Emit a Markdown report. |
-| `--html` | Emit a self-contained HTML report (inline CSS, no external assets). |
-| `--strict` | Exit non-zero on `WARN` as well as `FAIL`. |
-| `--ignore ID[,ID]` | Exclude these check ids from the exit code (repeatable). Results still appear, marked `ignored`. |
-| `--fail-on ID[,ID]` | Force a non-zero exit if these ids are `FAIL` or `WARN`, even without `--strict` (repeatable). |
-| `--baseline FILE` | Compare against a prior `--json`/`--jsonl` run and report [drift](#drift-detection). |
-| `--fail-on-drift` | Exit non-zero if any check regressed vs the baseline. |
-| `--public-ip` | Enable the external public-IP lookup (`api.ipify.org`). Off by default. |
-| `--no-public-ip` | Explicitly disable the public-IP lookup (the default; kept for backward compatibility). |
-| `--policy FILE` | Load threshold overrides from `FILE` (see [Policy files](#policy-files)). |
-| `-o, --output FILE` | Write the report to `FILE`. Refuses symlinks, existing files, and unsafe (world-writable, non-sticky) parent directories. |
-| `-h, --help` | Show help and exit. |
+| `--json` / `--jsonl` / `--sarif` / `--markdown` / `--html` | Output format on stdout (default: coloured text). |
+| `-o, --output FILE` | Write the text report to `FILE`. Refuses symlinks, existing files and unsafe parent directories. |
+| `--no-report` | Do not write a report file. |
+| `--strict` | Exit `1` on `WARN` as well as `FAIL`. |
+| `--ignore ID[,ID]` | Keep these checks in the output but out of the exit code. |
+| `--fail-on ID[,ID]` | Exit `1` if these checks are `WARN` or `FAIL`, even without `--strict`. |
+| `--baseline FILE` | Compare with a previous `--json`/`--jsonl` run and report drift. |
+| `--fail-on-drift` | Exit `1` if any check got worse than the baseline (requires `--baseline`). |
+| `--policy FILE` | Threshold overrides (`KEY=INTEGER`, never sourced). See [`config/`](config). |
+| `--list-checks` | Print every check id, severity and remediation. |
+| `--public-ip` | Look up the public IP via `api.ipify.org` (the only built-in network call). |
+| `--webhook URL`, `--webhook-on always\|fail` | POST a minimal summary to an `https://` endpoint. |
+| `--remediate`, `--remediate-apply`, `--remediate-only ID` | Dry-run or apply a small allowlist of fixes. |
+| `-V, --version` / `-h, --help` | Version / full help. |
 
-### Exit codes (for CI/CD gating)
+Unknown check ids in `--ignore`, `--fail-on` or `--remediate-only` are rejected,
+so a typo cannot quietly switch off a CI gate. All validation happens before the
+audit starts.
+
+| Environment variable | Purpose |
+|----------------------|---------|
+| `VPS_AUDIT_WEBHOOK_URL` | Webhook URL when `--webhook` is not given; keeps a token out of `ps` and shell history. |
+| `NO_COLOR` | Disable coloured output. |
+
+## Output and exit codes
 
 | Code | Meaning |
 |------|---------|
-| `0` | No `FAIL` findings (and, unless `--strict`, `WARN` is allowed). |
-| `1` | One or more `FAIL` findings (or any `WARN` under `--strict`). |
-| `2` | Usage error (unknown flag / missing argument / unsafe `--output` / bad `--policy`). |
+| `0` | No `FAIL` (and no `WARN` under `--strict`). |
+| `1` | Findings: any `FAIL`, any `WARN` under `--strict`, a `--fail-on` id, or drift under `--fail-on-drift`. |
+| `2` | Usage or configuration error. Nothing was audited. |
 
-`NA` (not applicable, e.g. apt checks on a non-Debian host) never affects the exit code.
+`N/A` never affects the exit code. Every result carries a stable `id`, `status`
+(`PASS`/`WARN`/`FAIL`/`NA`), `severity`, `message`, `remediation`, indicative
+`cis` references, an `evidence` string with the observed value, and an `ignored`
+flag. The JSON document validates against
+[`docs/vps-audit.schema.json`](docs/vps-audit.schema.json) (checked in CI); see
+[`docs/sample-report.md`](docs/sample-report.md) for an example.
 
-Example pipeline step that fails the build on any `FAIL` or `WARN`:
+| Format | Use it for |
+|--------|------------|
+| `--json` | Automation, dashboards, baselines |
+| `--jsonl` | SIEM / log ingestion (one object per check, host + timestamp inlined) |
+| `--sarif` | GitHub code scanning |
+| `--markdown` | Tickets, PR comments |
+| `--html` | A self-contained page to hand to a client (no external assets) |
 
-```bash
-sudo ./vps-audit.sh --json --strict > audit.json
-```
+## Operating it at scale
 
-### Output formats
+**Scheduling.** Ready-to-copy systemd service + timer and cron files are in
+[`examples/`](examples); [`docs/deployment.md`](docs/deployment.md) walks through
+them. Reports go to a root-only directory with mode `0600`.
 
-| Flag | Format | Use |
-|------|--------|-----|
-| `--json` | Single JSON document (validated by [the schema](docs/vps-audit.schema.json)) | Automation, dashboards |
-| `--jsonl` | One JSON object per line, hostname/timestamp inlined | SIEM / log ingestion |
-| `--sarif` | SARIF 2.1.0 | GitHub code-scanning / Security tab |
-| `--markdown` | Markdown table | Human-readable / PR comments |
-| `--html` | Self-contained HTML page | Shareable reports |
+**Per-role policies.** [`config/roles/`](config/roles) ships `web`, `database`
+and `bastion` profiles; every key and default is documented in
+[`config/vps-audit.example.conf`](config/vps-audit.example.conf). Policy files are
+parsed (never sourced), must be root-owned and not world-writable when the audit
+runs as root, and must keep each `*_WARN <= *_FAIL`.
 
-Each result carries a stable `id`, a `severity` (`critical`/`high`/`medium`/`low`/`info`),
-a `remediation` string, indicative `cis` control references, an `evidence` string
-(the concrete observed value), an `ignored` flag, and a `status` of
-`PASS`/`WARN`/`FAIL`/`NA`. The JSON top level includes `tool` (name/version/commit)
-for provenance and a `summary` with `not_applicable` counts. Per-check rationale
-and the full CIS mapping are in [`docs/checks.md`](docs/checks.md); see also
-[`docs/sample-report.md`](docs/sample-report.md).
-
-### Policy exceptions
-
-Gate or suppress specific checks by their stable `id`:
-
-```bash
-# Don't let the SSH port warning fail the pipeline, but hard-fail on an open firewall:
-sudo ./vps-audit.sh --json --strict --ignore ssh-port --fail-on firewall
-```
-
-`--ignore` keeps the check in the output (marked `"ignored": true`) but removes it
-from the exit code; `--fail-on` forces a non-zero exit if the named id is `FAIL`
-or `WARN`. Both accept comma-separated lists and repeat.
-
-### Drift detection
-
-Save a known-good run, then compare later runs against it to see only what changed:
+**Drift detection.** Capture a known-good run, then report only what changed:
 
 ```bash
-# capture a baseline once:
-sudo ./vps-audit.sh --json > baseline.json
-
-# later, report drift (and fail CI if anything regressed):
-sudo ./vps-audit.sh --json --baseline baseline.json --fail-on-drift
+sudo vps-audit.sh --json --no-report > /etc/vps-audit/baseline.json
+sudo vps-audit.sh --json --no-report --baseline /etc/vps-audit/baseline.json --fail-on-drift
 ```
 
-Each check is compared by its stable `id`. The output gains a `drift` object with
-`regressed` / `improved` (each `{id, from, to}`), `new` (ids not in the baseline),
-and `removed` (ids gone since). The baseline can be a prior `--json` or `--jsonl`
-file. Drift is also shown in the text and Markdown reports.
+The output gains a `drift` object with `regressed` and `improved` (`{id, from, to}`),
+`new` and `removed`.
 
-### Webhook (opt-in)
+**Exceptions.** Accept a known deviation without losing visibility:
+`--ignore ssh-port` keeps the result in the report (marked `ignored`) but out of
+the exit code; `--fail-on firewall` hard-gates one control even without `--strict`.
 
-Send findings to a URL you control on completion:
+## Optional integrations
+
+Both are off unless you ask for them, and log only to stderr.
+
+### Webhook
 
 ```bash
-sudo ./vps-audit.sh --webhook https://example.com/hook          # send every run
-sudo ./vps-audit.sh --webhook https://example.com/hook --webhook-on fail   # only on FAILs
+sudo VPS_AUDIT_WEBHOOK_URL='https://hooks.example.com/T0K3N' vps-audit.sh --webhook-on fail
 ```
 
-The POST body is deliberately minimal — `tool`, `hostname`, `summary`, and the
-**WARN/FAIL findings only** (`id`, `status`, `severity`, `message`). It
-intentionally **omits** the `evidence` strings, public IP, port lists, and SUID
-paths so the least data leaves the host. It fires only when you pass `--webhook`,
-logs the HTTP status to stderr, and never affects the audit's stdout or exit code.
+- `https://` only. The URL is passed to `curl` through a config descriptor, not
+  argv, so the token is not visible in the process list.
+- The body is deliberately minimal: tool, hostname, summary and the `WARN`/`FAIL`
+  findings (`id`, `status`, `severity`, `message`). Evidence strings, public IP,
+  port lists and SUID paths are **not** sent.
+- Delivery failures are reported on stderr and never change stdout or the exit code.
 
-### Remediation (opt-in, gated)
+### Remediation
 
-> ⚠️ **This modifies the system and runs as root.** It is **off by default** and
-> **dry-run by default**.
+> ⚠️ `--remediate-apply` **modifies the system as root.** `--remediate` alone is
+> a dry run that only prints the plan.
 
 ```bash
-sudo ./vps-audit.sh --remediate          # DRY-RUN: prints the plan, changes nothing
-sudo ./vps-audit.sh --remediate-apply    # actually applies the allowlisted fixes (root)
-sudo ./vps-audit.sh --remediate-apply --remediate-only ssh-root-login
+sudo vps-audit.sh --remediate                                  # plan only
+sudo vps-audit.sh --remediate-apply --remediate-only ssh-password-auth
 ```
 
-Only a small allowlist of **reversible hardening fixes** is supported, and only
-for checks that are `FAIL`:
+Only `FAIL`ed checks from a short allowlist are touched:
 
 | Check id | Fix | Safeguards |
 |----------|-----|-----------|
-| `ssh-root-login` | `PermitRootLogin no` | backs up `sshd_config`, validates with `sshd -t`, reloads |
-| `ssh-password-auth` | `PasswordAuthentication no` | same |
-| `firewall` | enable `ufw` | **allows the current SSH port first** so you aren't locked out |
-| `unattended-upgrades` | install the package | apt only |
+| `ssh-root-login` | `PermitRootLogin no` | Written to `sshd_config.d/00-vps-audit.conf` (or the top of `sshd_config`), validated with `sshd -t`, then **confirmed with `sshd -T`**; rolled back if the effective value did not change. Original file backed up. |
+| `ssh-password-auth` | `PasswordAuthentication no` | Same. Beats cloud-init's `50-cloud-init.conf`. Make sure your SSH key works first. |
+| `firewall` | Enable `ufw` | Only when ufw is the installed tool **and** the SSH port was read from `sshd -T`; the SSH port is allowed first, and enabling is aborted if that fails. |
+| `unattended-upgrades` | Install the package | apt only, non-interactive. |
 
-Applying requires `--remediate-apply` **and** running as root; otherwise it
-refuses. Remediation does not re-audit — run again to confirm the result. All
-remediation activity is logged to stderr, separate from the report on stdout.
+Remediation does not re-audit: run the audit again to confirm.
 
-### Policy files
+## Security model
 
-Thresholds (failed logins, running services, public ports, disk/mem/cpu) can be
-tuned per host role without editing the script:
+vps-audit runs as root on machines you care about, so it is written to be
+boring and auditable. In short:
 
-```bash
-sudo ./vps-audit.sh --policy config/roles/web.conf
-```
+- **No surprise side effects.** Read-only, no network, no host changes unless
+  you pass `--public-ip`, `--webhook`/`VPS_AUDIT_WEBHOOK_URL` or `--remediate-apply`.
+- **Hardened execution.** Fixed `PATH`, `IFS` and `LC_ALL=C` before any command
+  runs; `umask 077`; the report is created atomically with `O_EXCL` (no symlink
+  or clobber races) and mode `0600`.
+- **Untrusted host data stays data.** File paths, hostnames and tool output are
+  stripped of control characters before they reach your terminal, JSON, HTML or
+  Markdown, so a hostile filename cannot inject terminal escapes or break parsers.
+- **Inputs that steer the verdict are validated.** Policy and baseline files must
+  be regular, not world-writable, and root-owned when running as root; check ids
+  are validated; policy errors cite line numbers, not file contents.
+- **Supply chain.** Releases ship a checksum and a Sigstore build-provenance
+  attestation; CI actions are pinned by commit SHA and updated by Dependabot.
 
-Ready-made role policies live in [`config/roles/`](config/roles) (`web`,
-`database`, `bastion`); every tunable key and its default is documented in
-[`config/vps-audit.example.conf`](config/vps-audit.example.conf). Policy files are
-parsed safely (`KEY=INTEGER` only — never sourced), and unknown keys or
-non-integer values are rejected.
-
-### Scheduling
-
-For recurring runs, see [`docs/deployment.md`](docs/deployment.md) — it covers a
-**systemd** service+timer and a **cron** example, with ready-to-copy unit files
-in [`examples/`](examples).
-
-## Output Format
-
-The script provides two types of output:
-
-1. Real-time console output with color coding:
-
-```
-[PASS] SSH Root Login - Root login is properly disabled in SSH configuration
-[WARN] SSH Port - Using default port 22 - consider changing to a non-standard port
-[FAIL] Firewall Status - UFW firewall is not active - your system is exposed
-```
-
-2. A detailed report file containing:
-   - All check results
-   - Specific recommendations for failed checks
-   - System resource usage statistics
-   - Timestamp of the audit
-
-## Thresholds
-
-### Resource Usage Thresholds
-
-- PASS: < 50% usage
-- WARN: 50-80% usage
-- FAIL: > 80% usage
-
-### Security Thresholds
-
-- Failed Logins:
-  - PASS: < 10 attempts
-  - WARN: 10-50 attempts
-  - FAIL: > 50 attempts
-- Running Services:
-  - PASS: < 35 services
-  - WARN: 35-60 services
-  - FAIL: > 60 services
-- Open Ports (counts **internet-facing** ports only; loopback is excluded):
-  - PASS: < 3 public ports
-  - WARN: 3-4 public ports
-  - FAIL: >= 5 public ports
-- System Updates:
-  - PASS: no pending updates
-  - WARN: non-security updates pending
-  - FAIL: one or more **security** updates pending
-
-## Customization
-
-You can modify the thresholds by editing the following variables in the script:
-
-- Resource usage thresholds
-- Failed login attempt thresholds
-- Service count thresholds
-- Open port thresholds
-
-## Best Practices
-
-1. Run the audit regularly (e.g., weekly) to maintain security
-2. Review the generated report thoroughly
-3. Address any FAIL status immediately
-4. Investigate WARN status during maintenance
-5. Keep the script updated with your security policies
+Do not grant a non-root user `sudo` rights to run this script with arbitrary
+arguments: `--output` and `--remediate-apply` are root-level operations by design.
+The full threat model, including what the tool does **not** defend against, is in
+[`docs/threat-model.md`](docs/threat-model.md). Report vulnerabilities privately
+via [SECURITY.md](SECURITY.md).
 
 ## Limitations
 
-- Designed for Debian/Ubuntu-based systems
-- Requires root/sudo access
-- Some checks may need customization for specific environments
-- Not a replacement for professional security audit
-
-## Development
-
-The repository is laid out as:
-
-```
-.
-├── scripts/vps-audit.sh          # the audit script
-├── config/                       # policy files (example + web/database/bastion roles)
-├── examples/                     # systemd service+timer and cron examples
-├── tests/bats/                   # Bats test suite
-├── docs/                         # screenshot, sample report, JSON schema, deployment
-└── .github/workflows/            # lint.yml, container-tests.yml, release.yml
-```
-
-CI runs ShellCheck + shfmt + Bats + actionlint (`lint.yml`) and executes the full
-audit inside real **Ubuntu / Debian / Rocky Linux** containers (`container-tests.yml`)
-to catch distro-specific regressions.
-
-To run the checks locally:
-
-1. Install the tooling:
-
-   ```bash
-   sudo apt-get install -y shellcheck bats
-   # shfmt: https://github.com/mvdan/sh/releases
-   ```
-
-2. Lint and format-check the script:
-
-   ```bash
-   shellcheck -S style scripts/vps-audit.sh
-   shfmt -d -i 4 -ci -bn scripts/vps-audit.sh
-   ```
-
-3. Run the test suite:
-
-   ```bash
-   bats tests/bats
-   ```
+- A point-in-time configuration review, not an intrusion detector, vulnerability
+  scanner or a substitute for a professional assessment.
+- The SUID scan covers the root filesystem only (`find -xdev`); separately mounted
+  `/home`, `/var` etc. are not scanned.
+- Patch status is apt-only; on RPM distributions use `dnf check-update --security`.
+- Thresholds (services, ports, resource usage) are heuristics: tune them per role
+  with `--policy`.
+- Container hosts: the audit sees the host, not each container's configuration.
 
 ## Contributing
 
-Feel free to submit issues and enhancement requests! Please run the checks in
-[Development](#development) before opening a pull request.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for
+the local toolchain (`make check` runs ShellCheck, shfmt and the Bats suite) and
+the design rules every check follows.
 
 ## Credits
 
-vps-audit started as [vernu/vps-audit](https://github.com/vernu/vps-audit) by Israel Abebe (now [nuver-labs/vps-audit](https://github.com/nuver-labs/vps-audit)). This fork is maintained by [@mylesagnew](https://github.com/mylesagnew) and adds hardened output handling, JSON and schema output, role profiles, drift detection, attested releases and container CI. To support the original author, see the upstream repository.
+vps-audit started as [vernu/vps-audit](https://github.com/vernu/vps-audit) by
+Israel Abebe (now [nuver-labs/vps-audit](https://github.com/nuver-labs/vps-audit)).
+This fork is maintained by [@mylesagnew](https://github.com/mylesagnew) and adds
+hardened output handling, JSON and schema output, role profiles, drift detection,
+attested releases and container CI. To support the original author, see the
+upstream repository.
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## Security Notice
-
-While this script helps identify common security issues, it should not be your only security measure. Always:
-
-- Keep your system updated
-- Monitor logs regularly
-- Follow security best practices
-- Consider professional security audits for critical systems
-
-## Support
-
-For support, please:
-
-1. Check the existing issues
-2. Create a new issue with detailed information
-3. Provide the output of the script and your system information
-
-Stay secure! 🔒
+[MIT](LICENSE).

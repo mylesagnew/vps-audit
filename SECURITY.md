@@ -6,8 +6,8 @@ Only the latest release receives security fixes.
 
 | Version | Supported |
 |---------|-----------|
-| 2.x     | ✅        |
-| < 2.0   | ❌        |
+| 4.x     | ✅        |
+| < 4.0   | ❌        |
 
 ## Reporting a Vulnerability
 
@@ -21,7 +21,7 @@ command execution). Please report suspected vulnerabilities privately.
 
 Please include:
 
-- the script version (`git rev-parse HEAD` or the release tag),
+- the script version (`vps-audit.sh --version`, or `git rev-parse HEAD`),
 - the OS/distribution and version,
 - a description of the issue and, if possible, steps to reproduce.
 
@@ -39,4 +39,10 @@ Please **do not** open a public issue for security-sensitive reports.
   data (hostname, public IP, open ports, service inventory). It is written with
   `chmod 600`; keep it protected and do not commit it (`.gitignore` already
   excludes it).
+- Do not grant non-root users a `sudo` rule for this script with arbitrary
+  arguments; `--output` and `--remediate-apply` are root operations by design.
 - This script is an aid, not a substitute for a professional security audit.
+
+See [docs/threat-model.md](docs/threat-model.md) for the assets, adversaries,
+controls and known residual risks. Reports that break one of the listed
+controls, or produce a false `PASS`, are in scope.

@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch/PR supersedes the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   SCRIPT: scripts/vps-audit.sh
 
@@ -16,25 +21,34 @@ jobs:
   shellcheck:
     name: ShellCheck
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      # actions/checkout v4.2.2
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # ludeeus/action-shellcheck 2.0.0
-      - name: Run ShellCheck
-        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38
+      - name: Run ShellCheck on the script
+        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
         with:
           severity: style
           scandir: scripts
 
+      # Tests are linted at warning level. SC1090 (dynamic `source`) and SC2034
+      # (globals set for the sourced script) are inherent to the Bats pattern.
+      - name: Run ShellCheck on the Bats tests
+        run: shellcheck -S warning -e SC1090,SC2034 tests/bats/*.bats
+
   shfmt:
     name: shfmt (formatting)
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     env:
       SHFMT_VERSION: v3.10.0
       SHFMT_SHA256: 1f57a384d59542f8fac5f503da1f3ea44242f46dff969569e80b524d64b71dbc
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install shfmt (checksum-verified)
         run: |
@@ -50,11 +64,14 @@ jobs:
   actionlint:
     name: actionlint (workflow lint)
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     env:
       ACTIONLINT_VERSION: 1.7.12
       ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install actionlint (checksum-verified)
         run: |
@@ -71,36 +88,84 @@ jobs:
   bats:
     name: Bats tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install bats
         run: sudo apt-get update && sudo apt-get install -y bats
 
+      # Runs as the unprivileged runner user, which also exercises the
+      # degraded (non-root) code paths.
       - name: Run bats
-        run: bats tests/bats
+        run: bats --timing tests/bats
 
   smoke:
-    name: Smoke test (parse + arg handling)
+    name: Smoke test (CLI + output contracts)
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: bash -n syntax check
         run: bash -n "$SCRIPT"
 
-      - name: --help exits 0
-        run: bash "$SCRIPT" --help
+      - name: --help / --version / --list-checks exit 0
+        run: |
+          bash "$SCRIPT" --help >/dev/null
+          bash "$SCRIPT" --version
+          bash "$SCRIPT" --list-checks
 
-      - name: unknown flag exits 2
+      - name: Usage errors exit 2 before auditing
         run: |
           set +e
-          bash "$SCRIPT" --definitely-not-a-flag >/dev/null 2>&1
-          rc=$?
-          set -e
-          test "$rc" -eq 2 || { echo "expected exit 2, got $rc"; exit 1; }
+          for args in "--definitely-not-a-flag" "--fail-on not-a-check" "--webhook http://example.com"; do
+            # shellcheck disable=SC2086  # deliberate word-splitting of the test args
+            bash "$SCRIPT" $args >/dev/null 2>&1
+            rc=$?
+            [ "$rc" -eq 2 ] || { echo "expected exit 2 for '$args', got $rc"; exit 1; }
+          done
 
-      - name: --json produces valid JSON
+      - name: Install the JSON Schema validator (pinned)
+        run: python3 -m pip install --user --quiet "jsonschema==4.23.0"
+
+      - name: Machine outputs are well-formed and match the published schema
         run: |
-          bash "$SCRIPT" --json --no-public-ip > out.json 2>/dev/null || true
-          python3 -c "import json,sys; d=json.load(open('out.json')); assert 'results' in d and 'summary' in d, d.keys(); print('valid JSON, keys:', list(d.keys()))"
+          set -euo pipefail
+          run() { bash "$SCRIPT" --no-report --no-public-ip "$@" 2>/dev/null || [ $? -le 1 ]; }
+          run --json > out.json
+          run --jsonl > out.jsonl
+          run --sarif > out.sarif
+          run --json --baseline out.json > drift.json
+          python3 - <<'PY'
+          import json
+          from jsonschema import Draft202012Validator, validators
+
+          schema = json.load(open("docs/vps-audit.schema.json"))
+          cls = validators.validator_for(schema, default=Draft202012Validator)
+          cls.check_schema(schema)
+          for f in ("out.json", "drift.json"):
+              cls(schema).validate(json.load(open(f)))
+              print(f"{f}: valid against docs/vps-audit.schema.json")
+
+          lines = [json.loads(l) for l in open("out.jsonl") if l.strip()]
+          assert lines and all("id" in l and "hostname" in l for l in lines)
+          print(f"out.jsonl: {len(lines)} valid objects")
+
+          sarif = json.load(open("out.sarif"))
+          assert sarif["version"] == "2.1.0" and sarif["runs"][0]["results"]
+          print("out.sarif: valid SARIF 2.1.0 envelope")
+
+          drift = json.load(open("drift.json"))["drift"]
+          assert drift["regressed"] == [], drift
+          print("drift.json: self-compare shows no regressions")
+          PY
+
+      - name: --no-report writes no report file
+        run: |
+          bash "$SCRIPT" --no-report --json >/dev/null 2>&1 || true
+          if ls vps-audit-report-* >/dev/null 2>&1; then echo "report file written despite --no-report"; exit 1; fi
