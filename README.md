@@ -1,5 +1,15 @@
 # vps-audit
 
+> [!IMPORTANT]
+> **This repository has moved to [mylesagnew/host-audit](https://github.com/mylesagnew/host-audit)**
+> (the `linux/` folder), together with the other host-audit auditors for Linux,
+> Windows Server and macOS. It is archived and read-only. New releases, starting
+> with [`linux-v4.1.1`](https://github.com/mylesagnew/host-audit/releases/tag/linux-v4.1.1), are
+> published there; verify them with
+> `gh attestation verify vps-audit.sh --repo mylesagnew/host-audit`.
+> Existing releases below (v2.0.0-v4.1.0) and their attestations stay available
+> here. Upgrade to linux-v4.1.1: it fixes a false `WARN` on `unattended-upgrades`.
+
 [![Lint](https://github.com/mylesagnew/vps-audit/actions/workflows/lint.yml/badge.svg)](https://github.com/mylesagnew/vps-audit/actions/workflows/lint.yml)
 [![Container tests](https://github.com/mylesagnew/vps-audit/actions/workflows/container-tests.yml/badge.svg)](https://github.com/mylesagnew/vps-audit/actions/workflows/container-tests.yml)
 [![Release](https://img.shields.io/github/v/release/mylesagnew/vps-audit?sort=semver)](https://github.com/mylesagnew/vps-audit/releases/latest)
